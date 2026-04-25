@@ -1,0 +1,331 @@
+{
+  "name": "Full Memory Agent",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "version": "2.0.0"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "id": "telegram-trigger",
+      "name": "Telegram Trigger",
+      "webhookId": "full-memory-agent",
+      "credentials": {
+        "telegramApi": {
+          "id": "{{ $credentials.telegramApi.id }}",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract and structure message data\nconst msg = $input.first().json.message || {};\nconst user = msg.chat || {};\n\nreturn [{\n  json: {\n    user_id: String(user.id),\n    user_name: user.first_name || 'User',\n    message: msg.text || msg.caption || '',\n    timestamp: new Date().toISOString(),\n    chat_id: String(user.id),\n    full_name: `${user.first_name || ''} ${user.last_name || ''}`.trim()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [220, 0],
+      "id": "extract-data",
+      "name": "Extract Data"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.USER_GRAPH_URL }}/user/={{ $json.user_id }}",
+        "method": "GET"
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [440, -100],
+      "id": "user-graph-fetch",
+      "name": "Fetch User Graph",
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "{{ $credentials.httpQueryAuth.id }}",
+          "name": "User Graph API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process user graph data\nconst userData = $input.first().json;\nconst userId = $('Extract Data').first().json.user_id;\n\n// Return user context or defaults\nreturn [{\n  json: {\n    user_id: userId,\n    context: userData.context || {},\n    preferences: userData.preferences || {},\n    history_summary: userData.history_summary || ''\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [660, -100],
+      "id": "process-user-graph",
+      "name": "Process User Context"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.CONTEXT_WINDOW_API }}/context/={{ $('Extract Data').first().json.user_id }}?window=10",
+        "method": "GET"
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [440, 100],
+      "id": "context-window-fetch",
+      "name": "Fetch Context Window",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{ $credentials.httpHeaderAuth.id }}",
+          "name": "Context API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format context window for AI\nconst context = $input.first().json;\n\nconst formattedMessages = (context.messages || [])\n  .map(m => `${m.role}: ${m.content}`)\n  .join('\\n');\n\nreturn [{\n  json: {\n    recent_history: formattedMessages,\n    message_count: context.messages?.length || 0\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [660, 100],
+      "id": "format-context",
+      "name": "Format Context"
+    },
+    {
+      "parameters": {
+        "mode": "waitFor",
+        "inputs": {
+          "input1": [{"node": "Process User Context"}],
+          "input2": [{"node": "Format Context"}]
+        }
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [880, 0],
+      "id": "merge-contexts",
+      "name": "Merge Contexts"
+    },
+    {
+      "parameters": {
+        "sessionId": "={{ $('Extract Data').first().json.user_id }}",
+        "options": {
+          "topK": 5,
+          "similarityThreshold": 0.6\n        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryZep",
+      "typeVersion": 1,
+      "position": [880, -200],
+      "id": "zep-memory",
+      "name": "Zep Memory",
+      "credentials": {
+        "zepApi": {
+          "id": "{{ $credentials.zepApi.id }}",
+          "name": "Zep"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "tableName": "chat_history",
+        "sessionIdColumn": "user_id"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1,
+      "position": [880, 200],
+      "id": "postgres-memory",
+      "name": "PostgreSQL Memory",
+      "credentials": {
+        "postgres": {
+          "id": "{{ $credentials.postgres.id }}",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-4o-mini",
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 1500
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [1100, 0],
+      "id": "llm",
+      "name": "GPT-4o Mini"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Extract Data').first().json.message }}",
+        "options": {
+          "systemPrompt": "You are a helpful AI assistant. Use the provided context and memory to give personalized responses. Current user: {{ $('Extract Data').first().json.user_name }}"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2,
+      "position": [1320, 0],
+      "id": "ai-agent",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "sessionId": "={{ $('Extract Data').first().json.user_id }}",
+        "memoryType": "messageWindow",
+        "windowSize": 5
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1,
+      "position": [1320, -200],
+      "id": "buffer-memory",
+      "name": "Buffer Memory"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Store AI response for memory\nconst response = $input.first().json;\nconst userData = $('Extract Data').first().json;\n\nreturn [{\n  json: {\n    user_id: userData.user_id,\n    user_message: userData.message,\n    ai_response: response.output || response.text || '',\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1540, 0],
+      "id": "prepare-memory",
+      "name": "Prepare Memory Data"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.CONTEXT_WINDOW_API }}/context/={{ $json.user_id }}",
+        "method": "POST",
+        "bodyParameters": {
+          "parameters": [
+            {"name": "user_id", "value": "={{ $json.user_id }}"},
+            {"name": "message", "value": "={{ $json.user_message }}"},
+            {"name": "response", "value": "={{ $json.ai_response }}"},
+            {"name": "timestamp", "value": "={{ $json.timestamp }}"}
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1540, 200],
+      "id": "add-context",
+      "name": "Add to Context",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{ $credentials.httpHeaderAuth.id }}",
+          "name": "Context API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.USER_GRAPH_API }}/user/={{ $('Extract Data').first().json.user_id }}",
+        "method": "PUT",
+        "bodyParameters": {
+          "parameters": [
+            {"name": "last_interaction", "value": "={{ $('Extract Data').first().json.timestamp }}"},
+            {"name": "message_count", "value": "={{ $('Format Context').first().json.message_count }}"}
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1540, -100],
+      "id": "update-user-graph",
+      "name": "Update User Graph",
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "{{ $credentials.httpQueryAuth.id }}",
+          "name": "User Graph API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format final response for Telegram\nconst response = $input.first().json;\nconst userData = $('Extract Data').first().json;\n\nreturn [{\n  json: {\n    chat_id: userData.chat_id,\n    text: response.output || response.text || 'I encountered an issue. Please try again.',\n    parse_mode: 'Markdown'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1760, 0],
+      "id": "format-response",
+      "name": "Format Response"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1980, 0],
+      "id": "send-message",
+      "name": "Send Message",
+      "credentials": {
+        "telegramApi": {
+          "id": "{{ $credentials.telegramApi.id }}",
+          "name": "Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [[{"node": "Extract Data", "type": "main", "index": 0}]]
+    },
+    "Extract Data": {
+      "main": [
+        [{"node": "Fetch User Graph", "type": "main", "index": 0}],
+        [{"node": "Fetch Context Window", "type": "main", "index": 0}]
+      ]
+    },
+    "Fetch User Graph": {
+      "main": [[{"node": "Process User Context", "type": "main", "index": 0}]]
+    },
+    "Fetch Context Window": {
+      "main": [[{"node": "Format Context", "type": "main", "index": 0}]]
+    },
+    "Process User Context": {
+      "main": [[{"node": "Merge Contexts", "type": "main", "index": 0}]]
+    },
+    "Format Context": {
+      "main": [[{"node": "Merge Contexts", "type": "main", "index": 1}]]
+    },
+    "Merge Contexts": {
+      "main": [[{"node": "AI Agent", "type": "main", "index": 0}]]
+    },
+    "Zep Memory": {
+      "ai_memory": [[{"node": "AI Agent", "type": "ai_memory", "index": 0}]]
+    },
+    "PostgreSQL Memory": {
+      "ai_memory": [[{"node": "AI Agent", "type": "ai_memory", "index": 1}]]
+    },
+    "GPT-4o Mini": {
+      "ai_languageModel": [[{"node": "AI Agent", "type": "ai_languageModel", "index": 0}]]
+    },
+    "AI Agent": {
+      "main": [[{"node": "Prepare Memory Data", "type": "main", "index": 0}]]
+    },
+    "Buffer Memory": {
+      "ai_memory": [[{"node": "AI Agent", "type": "ai_memory", "index": 2}]]
+    },
+    "Prepare Memory Data": {
+      "main": [
+        [{"node": "Update User Graph", "type": "main", "index": 0}],
+        [{"node": "Add to Context", "type": "main", "index": 0}]
+      ]
+    },
+    "Update User Graph": {
+      "main": [[{"node": "Format Response", "type": "main", "index": 0}]]
+    },
+    "Add to Context": {
+      "main": [[{"node": "Format Response", "type": "main", "index": 0}]]
+    },
+    "Format Response": {
+      "main": [[{"node": "Send Message", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "staticCache": {},
+  "tags": ["memory", "ai", "telegram", "zep", "postgresql", "full-featured"]
+}

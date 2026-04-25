@@ -1,0 +1,146 @@
+{
+  "name": "Simple Memory Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "id": "telegram-trigger",
+      "name": "Telegram Trigger",
+      "webhookId": "simple-memory-agent",
+      "credentials": {
+        "telegramApi": {
+          "id": "{{ $credentials.telegramApi.id }}",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract message and user info from Telegram\nconst msg = $input.first().json.message;\n\nreturn [{\n  json: {\n    user_id: msg.chat.id,\n    message: msg.text || msg.caption || '',\n    user_name: msg.chat.first_name,\n    timestamp: new Date().toISOString(),\n    chat_id: msg.chat.id\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [220, 0],
+      "id": "extract-message",
+      "name": "Extract Message"
+    },
+    {
+      "parameters": {
+        "sessionId": "={{ $json.user_id }}",
+        "options": {
+          "topK": 5,
+          "similarityThreshold": 0.5
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryZep",
+      "typeVersion": 1,
+      "position": [220, -200],
+      "id": "zep-memory",
+      "name": "Zep Memory",
+      "credentials": {
+        "zepApi": {
+          "id": "{{ $credentials.zepApi.id }}",
+          "name": "Zep"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-4o-mini",
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 1000
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [440, -200],
+      "id": "llm",
+      "name": "GPT-4o Mini"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.message }}",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2,
+      "position": [660, 0],
+      "id": "ai-agent",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format response for Telegram\nconst output = $input.first().json.output || $input.first().json.text || 'I need more context.';\n\nreturn [{\n  json: {\n    text: output,\n    chat_id: $('Extract Message').first().json.chat_id\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [880, 0],
+      "id": "format-response",
+      "name": "Format Response"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1100, 0],
+      "id": "send-message",
+      "name": "Send Message",
+      "credentials": {
+        "telegramApi": {
+          "id": "{{ $credentials.telegramApi.id }}",
+          "name": "Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [{"node": "Extract Message", "type": "main", "index": 0}]
+      ]
+    },
+    "Extract Message": {
+      "main": [
+        [{"node": "AI Agent", "type": "main", "index": 0}]
+      ]
+    },
+    "Zep Memory": {
+      "ai_memory": [
+        [{"node": "AI Agent", "type": "ai_memory", "index": 0}]
+      ]
+    },
+    "GPT-4o Mini": {
+      "ai_languageModel": [
+        [{"node": "AI Agent", "type": "ai_languageModel", "index": 0}]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [{"node": "Format Response", "type": "main", "index": 0}]
+      ]
+    },
+    "Format Response": {
+      "main": [
+        [{"node": "Send Message", "type": "main", "index": 0}]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticCache": {},
+  "tags": ["memory", "ai", "telegram", "zep", "simple"]
+}

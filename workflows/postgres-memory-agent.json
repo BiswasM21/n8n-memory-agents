@@ -1,0 +1,202 @@
+{
+  "name": "PostgreSQL Memory Agent",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "version": "2.0.0"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "id": "telegram-trigger",
+      "name": "Telegram Trigger",
+      "webhookId": "postgres-memory-agent",
+      "credentials": {
+        "telegramApi": {
+          "id": "{{ $credentials.telegramApi.id }}",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract message data\nconst msg = $input.first().json.message || {};\nconst user = msg.chat || {};\n\nreturn [{\n  json: {\n    user_id: String(user.id),\n    user_name: `${user.first_name || ''} ${user.last_name || ''}`.trim() || 'User',\n    message: msg.text || msg.caption || '',\n    timestamp: new Date().toISOString(),\n    chat_id: String(user.id),\n    role: 'user'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [220, 0],
+      "id": "extract-data",
+      "name": "Extract Data"
+    },
+    {
+      "parameters": {
+        "tableName": "chat_history",
+        "sessionIdColumn": "user_id"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1,
+      "position": [440, -100],
+      "id": "postgres-memory-read",
+      "name": "PostgreSQL Memory (Read)",
+      "credentials": {
+        "postgres": {
+          "id": "{{ $credentials.postgres.id }}",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare user message for memory\nconst data = $input.first().json;\n\nreturn [{\n  json: {\n    role: 'user',\n    content: data.message,\n    user_id: data.user_id,\n    timestamp: data.timestamp\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [440, 100],
+      "id": "prepare-message",
+      "name": "Prepare Message"
+    },
+    {
+      "parameters": {
+        "sessionId": "={{ $('Extract Data').first().json.user_id }}",
+        "memoryKey": "chat_history",
+        "windowSize": 20
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1,
+      "position": [660, 0],
+      "id": "buffer-memory",
+      "name": "Buffer Memory"
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-4o-mini",
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 1500
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [880, 0],
+      "id": "llm",
+      "name": "GPT-4o Mini"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Extract Data').first().json.message }}",
+        "options": {
+          "systemPrompt": "You are a helpful AI assistant with access to conversation history. Provide contextually relevant responses based on the chat history."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2,
+      "position": [1100, 0],
+      "id": "ai-agent",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare AI response for storage\nconst userData = $('Extract Data').first().json;\nconst response = $input.first().json;\n\nreturn [{\n  json: {\n    user_id: userData.user_id,\n    role: 'assistant',\n    content: response.output || response.text || '',\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1320, 0],
+      "id": "prepare-response",
+      "name": "Prepare Response"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO chat_history (user_id, role, content, created_at) VALUES ('{{ $json.user_id }}', '{{ $json.role }}', '{{ $json.content }}', '{{ $json.timestamp }}')"
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 5.4,
+      "position": [1540, 0],
+      "id": "store-message",
+      "name": "Store Message",
+      "credentials": {
+        "postgres": {
+          "id": "{{ $credentials.postgres.id }}",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format response for Telegram\nconst response = $input.first().json;\nconst userData = $('Extract Data').first().json;\n\nreturn [{\n  json: {\n    chat_id: userData.chat_id,\n    text: response.output || response.text || 'I apologize, but I encountered an issue. Please try again.'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1760, 0],
+      "id": "format-response",
+      "name": "Format Response"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1980, 0],
+      "id": "send-message",
+      "name": "Send Message",
+      "credentials": {
+        "telegramApi": {
+          "id": "{{ $credentials.telegramApi.id }}",
+          "name": "Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [[{"node": "Extract Data", "type": "main", "index": 0}]]
+    },
+    "Extract Data": {
+      "main": [
+        [{"node": "PostgreSQL Memory (Read)", "type": "main", "index": 0}],
+        [{"node": "Prepare Message", "type": "main", "index": 0}]
+      ]
+    },
+    "PostgreSQL Memory (Read)": {
+      "ai_memory": [[{"node": "Buffer Memory", "type": "ai_memory", "index": 0}]]
+    },
+    "Prepare Message": {
+      "main": [[{"node": "Buffer Memory", "type": "main", "index": 0}]]
+    },
+    "Buffer Memory": {
+      "ai_memory": [[{"node": "AI Agent", "type": "ai_memory", "index": 0}]]
+    },
+    "GPT-4o Mini": {
+      "ai_languageModel": [[{"node": "AI Agent", "type": "ai_languageModel", "index": 0}]]
+    },
+    "AI Agent": {
+      "main": [[{"node": "Prepare Response", "type": "main", "index": 0}]]
+    },
+    "Prepare Response": {
+      "main": [[{"node": "Store Message", "type": "main", "index": 0}]]
+    },
+    "Store Message": {
+      "main": [[{"node": "Format Response", "type": "main", "index": 0}]]
+    },
+    "Format Response": {
+      "main": [[{"node": "Send Message", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "staticCache": {},
+  "tags": ["memory", "ai", "telegram", "postgresql", "self-hosted"]
+}
